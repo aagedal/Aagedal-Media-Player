@@ -65,7 +65,7 @@ nonisolated enum SettingsCategory: String, CaseIterable, Sendable, Identifiable 
     var subtitle: String {
         switch self {
         case .general: "Windows, playback behavior, and timeline display"
-        case .cleanfeed: "External SDI/HDMI video output via CoreMediaIO"
+        case .cleanfeed: "External SDI/HDMI hardware & secondary display output"
         case .scopes: "Waveform, vectorscope, and parade rendering"
         case .audio: "Audio waveform presentation and multi-mono layout"
         case .screenshots: "Still image format, quality, and save destination"
@@ -149,14 +149,14 @@ nonisolated enum SettingsSearchIndex {
             category: .cleanfeed,
             section: "External Video Output",
             title: "Output Device & Color Bars Test",
-            keywords: ["cleanfeed", "clean feed", "blackmagic", "ultrastudio", "decklink", "aja", "sdi", "hdmi", "coremediaio", "cmio", "monitor", "tv", "color bars", "test"]
+            keywords: ["cleanfeed", "clean feed", "blackmagic", "ultrastudio", "decklink", "aja", "sdi", "hdmi", "coremediaio", "cmio", "monitor", "tv", "secondary display", "second display", "external display", "screen", "color bars", "test"]
         ),
         SettingsSearchItem(
             id: "cleanfeed.resolution",
             category: .cleanfeed,
             section: "Signal Format",
             title: "Cleanfeed Resolution Limit",
-            keywords: ["cleanfeed", "resolution", "720p", "1080p", "1080i", "2k", "2160p", "4k", "uhd", "dci", "hd", "limit", "cap", "downscale"]
+            keywords: ["cleanfeed", "resolution", "keep current", "720p", "1080p", "1080i", "2k", "2160p", "4k", "uhd", "dci", "hd", "limit", "cap", "downscale", "secondary display"]
         ),
         SettingsSearchItem(
             id: "cleanfeed.scanmode",
@@ -170,7 +170,7 @@ nonisolated enum SettingsSearchIndex {
             category: .cleanfeed,
             section: "Signal Format",
             title: "Cleanfeed Frame Rate",
-            keywords: ["cleanfeed", "fps", "frame rate", "23.98", "24", "25", "29.97", "30", "50", "59.94", "60", "cadence"]
+            keywords: ["cleanfeed", "fps", "frame rate", "refresh rate", "hz", "23.98", "24", "25", "29.97", "30", "50", "59.94", "60", "120", "cadence", "secondary display"]
         ),
         SettingsSearchItem(
             id: "cleanfeed.colorspace",

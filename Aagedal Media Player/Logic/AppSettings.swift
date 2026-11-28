@@ -80,13 +80,16 @@ nonisolated enum AppSettings {
         defaultValue: nil
     )
 
-    // External Cleanfeed (CoreMediaIO SDI/HDMI output)
+    // External Cleanfeed (CoreMediaIO SDI/HDMI & secondary display output)
     static let cleanfeedDeviceUID = AppSetting(key: "cleanfeedDeviceUID", defaultValue: "")
     static let cleanfeedResolutionMode = AppSetting(key: "cleanfeedResolutionMode", defaultValue: "1080p")
     static let cleanfeedScanMode = AppSetting(key: "cleanfeedScanMode", defaultValue: "progressive")
     static let cleanfeedFrameRateMode = AppSetting(key: "cleanfeedFrameRateMode", defaultValue: "auto30")
     static let cleanfeedColorMode = AppSetting(key: "cleanfeedColorMode", defaultValue: "rec709")
     static let cleanfeedPixelFormatMode = AppSetting(key: "cleanfeedPixelFormatMode", defaultValue: "auto")
+    static let cleanfeedDisplayResolutionMode = AppSetting(key: "cleanfeedDisplayResolutionMode", defaultValue: "keepCurrent")
+    static let cleanfeedDisplayFrameRateMode = AppSetting(key: "cleanfeedDisplayFrameRateMode", defaultValue: "matchSource")
+    static let cleanfeedDisplayColorMode = AppSetting(key: "cleanfeedDisplayColorMode", defaultValue: "auto")
     static let cleanfeedRouteAudio = AppSetting(key: "cleanfeedRouteAudio", defaultValue: true)
     static let cleanfeedEmbedTimecode = AppSetting(key: "cleanfeedEmbedTimecode", defaultValue: true)
 
@@ -141,6 +144,9 @@ nonisolated enum AppSettings {
             cleanfeedFrameRateMode.key: cleanfeedFrameRateMode.defaultValue,
             cleanfeedColorMode.key: cleanfeedColorMode.defaultValue,
             cleanfeedPixelFormatMode.key: cleanfeedPixelFormatMode.defaultValue,
+            cleanfeedDisplayResolutionMode.key: cleanfeedDisplayResolutionMode.defaultValue,
+            cleanfeedDisplayFrameRateMode.key: cleanfeedDisplayFrameRateMode.defaultValue,
+            cleanfeedDisplayColorMode.key: cleanfeedDisplayColorMode.defaultValue,
             cleanfeedRouteAudio.key: cleanfeedRouteAudio.defaultValue,
             cleanfeedEmbedTimecode.key: cleanfeedEmbedTimecode.defaultValue,
             updateCheckInterval.key: updateCheckInterval.defaultValue,

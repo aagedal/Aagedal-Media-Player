@@ -199,9 +199,11 @@ final class MPVPlayer: NSObject, ObservableObject, MPVNativeAudioProbeClient, @u
         return player
     }
 
-    /// An independent, silent decoder targeting an offscreen broadcast raster
-    /// and color space for CoreMediaIO cleanfeed output.
-    func makeCleanfeedPlayer(colorSpace: CleanfeedColorSpace) -> MPVPlayer {
+    /// An independent, silent decoder targeting a cleanfeed raster and optional
+    /// explicit broadcast color space (CoreMediaIO or secondary display output).
+    /// Pass `nil` for `colorSpace` to let macOS WindowServer / EDR manage color
+    /// natively on a secondary display.
+    func makeCleanfeedPlayer(colorSpace: CleanfeedColorSpace?) -> MPVPlayer {
         let player = MPVPlayer(correctsReflection: correctsReflection)
         player.isCleanfeedPlayer = true
         player.cleanfeedColorSpace = colorSpace
@@ -435,13 +437,17 @@ final class MPVPlayer: NSObject, ObservableObject, MPVNativeAudioProbeClient, @u
         checkError(mpv_set_option_string(mpv, "video-reversal-buffer", String(reversalBytes)), context: "video-reversal-buffer")
         checkError(mpv_set_option_string(mpv, "audio-reversal-buffer", "128MiB"), context: "audio-reversal-buffer")
 
-        if isCleanfeedPlayer, let colorSpace = cleanfeedColorSpace {
-            checkError(mpv_set_option_string(mpv, "target-prim", colorSpace.mpvTargetPrimaries), context: "target-prim")
-            checkError(mpv_set_option_string(mpv, "target-trc", colorSpace.mpvTargetTransfer), context: "target-trc")
-            checkError(
-                mpv_set_option_string(mpv, "target-colorspace-hint", colorSpace.isHDR ? "yes" : "no"),
-                context: "target-colorspace-hint"
-            )
+        if isCleanfeedPlayer {
+            if let colorSpace = cleanfeedColorSpace {
+                checkError(mpv_set_option_string(mpv, "target-prim", colorSpace.mpvTargetPrimaries), context: "target-prim")
+                checkError(mpv_set_option_string(mpv, "target-trc", colorSpace.mpvTargetTransfer), context: "target-trc")
+                checkError(
+                    mpv_set_option_string(mpv, "target-colorspace-hint", colorSpace.isHDR ? "yes" : "no"),
+                    context: "target-colorspace-hint"
+                )
+            } else {
+                checkError(mpv_set_option_string(mpv, "target-colorspace-hint", "yes"), context: "target-colorspace-hint")
+            }
             checkError(mpv_set_option_string(mpv, "keepaspect", "yes"), context: "keepaspect")
             checkError(mpv_set_option_string(mpv, "osd-level", "0"), context: "osd-level")
         } else {
