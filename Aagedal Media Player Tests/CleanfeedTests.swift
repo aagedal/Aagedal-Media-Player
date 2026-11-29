@@ -535,4 +535,269 @@ final class CleanfeedTests: XCTestCase {
         let sink = CMIOCleanfeedSink()
         XCTAssertFalse(sink.submitFrame(pb1080, smpteTime: nil, generation: 1))
     }
+
+    // MARK: - Secondary Display Cleanfeed Tests
+
+    private func make4KTVDisplay() -> SecondaryDisplayDevice {
+        // Simulates a 4K HDMI TV running at 4K HiDPI ("looks like 1920x1080") @ 60 Hz,
+        // advertising both HiDPI and native 1x modes across broadcast refresh rates.
+        let rates: [Double] = [
+            24_000.0 / 1_001.0, 24.0, 25.0, 30_000.0 / 1_001.0, 30.0,
+            50.0, 60_000.0 / 1_001.0, 60.0, 120.0,
+        ]
+        var modes: [SecondaryDisplayMode] = []
+        var nextID: Int32 = 100
+
+        // 4K HiDPI (pixel 3840x2160, point 1920x1080)
+        for rate in rates {
+            modes.append(SecondaryDisplayMode(
+                ioDisplayModeID: nextID,
+                pixelWidth: 3840, pixelHeight: 2160,
+                pointWidth: 1920, pointHeight: 1080,
+                refreshRate: rate,
+                isUsableForDesktopGUI: true
+            ))
+            nextID += 1
+        }
+        // 4K native 1x (pixel 3840x2160, point 3840x2160)
+        for rate in rates {
+            modes.append(SecondaryDisplayMode(
+                ioDisplayModeID: nextID,
+                pixelWidth: 3840, pixelHeight: 2160,
+                pointWidth: 3840, pointHeight: 2160,
+                refreshRate: rate,
+                isUsableForDesktopGUI: true
+            ))
+            nextID += 1
+        }
+        // 1080p native 1x (pixel 1920x1080, point 1920x1080)
+        for rate in rates {
+            modes.append(SecondaryDisplayMode(
+                ioDisplayModeID: nextID,
+                pixelWidth: 1920, pixelHeight: 1080,
+                pointWidth: 1920, pointHeight: 1080,
+                refreshRate: rate,
+                isUsableForDesktopGUI: true
+            ))
+            nextID += 1
+        }
+        // 720p native 1x
+        for rate in [50.0, 60_000.0 / 1_001.0, 60.0] {
+            modes.append(SecondaryDisplayMode(
+                ioDisplayModeID: nextID,
+                pixelWidth: 1280, pixelHeight: 720,
+                pointWidth: 1280, pointHeight: 720,
+                refreshRate: rate,
+                isUsableForDesktopGUI: true
+            ))
+            nextID += 1
+        }
+
+        let current60HiDPI = modes.first {
+            $0.pixelWidth == 3840 && $0.pointWidth == 1920 && abs($0.refreshRate - 60.0) < 0.01
+        }
+
+        return SecondaryDisplayDevice(
+            displayID: 2,
+            uid: "display:1E6D-5B11-00001234",
+            name: "LG OLED TV",
+            isMainDisplay: false,
+            isBuiltIn: false,
+            supportsEDR: true,
+            currentMode: current60HiDPI,
+            modes: modes,
+            linkedCoreAudioDeviceUID: "AppleGFXHDAEngineOutputDP:1"
+        )
+    }
+
+    func testSecondaryDisplayDefaultsKeepResolutionAndMatchFrameRate() {
+        let tv = make4KTVDisplay()
+        // Default AppSettings values must match Keep Current Resolution + Match Source Frame Rate.
+        XCTAssertEqual(AppSettings.cleanfeedDisplayResolutionMode.defaultValue, CleanfeedDisplayResolutionMode.keepCurrent.rawValue)
+        XCTAssertEqual(AppSettings.cleanfeedDisplayFrameRateMode.defaultValue, CleanfeedDisplayFrameRateMode.matchSource.rawValue)
+        XCTAssertEqual(AppSettings.cleanfeedDisplayColorMode.defaultValue, CleanfeedDisplayColorMode.auto.rawValue)
+
+        // 1080p 23.976 clip on a 4K HiDPI 60 Hz TV keeps 4K HiDPI geometry and switches Hz to 23.98.
+        let source1080p2398 = CMIOOutputSourceDescriptor(
+            width: 1920, height: 1080, frameRate: 24_000.0 / 1_001.0, bitDepth: 10,
+            colorPrimaries: "bt709", colorTransfer: "bt709"
+        )
+        let selection = SecondaryDisplayModeSelector.select(display: tv, source: source1080p2398)
+        XCTAssertNotNil(selection)
+        XCTAssertEqual(selection?.mode.pixelWidth, 3840)
+        XCTAssertEqual(selection?.mode.pixelHeight, 2160)
+        XCTAssertEqual(selection?.mode.pointWidth, 1920)
+        XCTAssertEqual(selection?.mode.pointHeight, 1080)
+        XCTAssertEqual(selection?.mode.refreshRate ?? 0, 24_000.0 / 1_001.0, accuracy: 0.01)
+        XCTAssertEqual(selection?.requiresModeSwitch, true)
+        XCTAssertEqual(
+            selection?.summaryLabel(supportsEDR: true),
+            "3840×2160 @ 23.98 Hz • EDR"
+        )
+
+        // 1080p 60 fps clip already matches current 4K HiDPI 60 Hz mode -> no mode switch needed!
+        let source60 = CMIOOutputSourceDescriptor(
+            width: 1920, height: 1080, frameRate: 60.0, bitDepth: 8,
+            colorPrimaries: "bt709", colorTransfer: "bt709"
+        )
+        let noSwitchSelection = SecondaryDisplayModeSelector.select(display: tv, source: source60)
+        XCTAssertEqual(noSwitchSelection?.mode.ioDisplayModeID, tv.currentMode?.ioDisplayModeID)
+        XCTAssertEqual(noSwitchSelection?.requiresModeSwitch, false)
+    }
+
+    func testSecondaryDisplayPrefersIntegerMultipleRefreshRateWhenLowRatesAbsent() {
+        // High-refresh computer monitor without 24/25 Hz modes: only 50, 60, 120 Hz.
+        let modes = [
+            SecondaryDisplayMode(
+                ioDisplayModeID: 1, pixelWidth: 2560, pixelHeight: 1440,
+                pointWidth: 2560, pointHeight: 1440, refreshRate: 50.0, isUsableForDesktopGUI: true
+            ),
+            SecondaryDisplayMode(
+                ioDisplayModeID: 2, pixelWidth: 2560, pixelHeight: 1440,
+                pointWidth: 2560, pointHeight: 1440, refreshRate: 60.0, isUsableForDesktopGUI: true
+            ),
+            SecondaryDisplayMode(
+                ioDisplayModeID: 3, pixelWidth: 2560, pixelHeight: 1440,
+                pointWidth: 2560, pointHeight: 1440, refreshRate: 120.0, isUsableForDesktopGUI: true
+            ),
+        ]
+        let monitor = SecondaryDisplayDevice(
+            displayID: 3,
+            uid: "display:10AC-A001-00000001",
+            name: "Pro Monitor",
+            isMainDisplay: false,
+            isBuiltIn: false,
+            supportsEDR: false,
+            currentMode: modes[1],
+            modes: modes,
+            linkedCoreAudioDeviceUID: nil
+        )
+
+        // 24 fps -> clean 5x multiple at 120 Hz instead of 3:2 pulldown at 60 Hz.
+        let source24 = CMIOOutputSourceDescriptor(
+            width: 1920, height: 1080, frameRate: 24.0, bitDepth: 8,
+            colorPrimaries: "bt709", colorTransfer: "bt709"
+        )
+        let sel24 = SecondaryDisplayModeSelector.select(display: monitor, source: source24)
+        XCTAssertEqual(sel24?.mode.refreshRate ?? 0, 120.0, accuracy: 0.01)
+        XCTAssertEqual(sel24?.summaryLabel(supportsEDR: false), "2560×1440 @ 120 Hz (5× 24) • Native")
+
+        // 25 fps -> clean 2x multiple at 50 Hz.
+        let source25 = CMIOOutputSourceDescriptor(
+            width: 1920, height: 1080, frameRate: 25.0, bitDepth: 8,
+            colorPrimaries: "bt709", colorTransfer: "bt709"
+        )
+        let sel25 = SecondaryDisplayModeSelector.select(display: monitor, source: source25)
+        XCTAssertEqual(sel25?.mode.refreshRate ?? 0, 50.0, accuracy: 0.01)
+        XCTAssertEqual(sel25?.summaryLabel(supportsEDR: false), "2560×1440 @ 50 Hz (2× 25) • Native")
+
+        // Max 60 Hz cap keeps 24 fps at/below 60 Hz.
+        let sel24Capped = SecondaryDisplayModeSelector.select(
+            display: monitor,
+            source: source24,
+            frameRateMode: .matchMax60
+        )
+        XCTAssertLessThanOrEqual(sel24Capped?.mode.refreshRate ?? 999, 60.05)
+    }
+
+    func testSecondaryDisplayMatchSourceResolutionSwitchesToNative1xPixels() {
+        let tv = make4KTVDisplay()
+        let source1080p25 = CMIOOutputSourceDescriptor(
+            width: 1920, height: 1080, frameRate: 25.0, bitDepth: 8,
+            colorPrimaries: "bt709", colorTransfer: "bt709"
+        )
+        let selection = SecondaryDisplayModeSelector.select(
+            display: tv,
+            source: source1080p25,
+            resolutionMode: .matchSource,
+            frameRateMode: .matchSource,
+            colorMode: .sdr709
+        )
+        XCTAssertEqual(selection?.mode.pixelWidth, 1920)
+        XCTAssertEqual(selection?.mode.pixelHeight, 1080)
+        XCTAssertEqual(selection?.mode.isHiDPI, false)
+        XCTAssertEqual(selection?.mode.refreshRate ?? 0, 25.0, accuracy: 0.01)
+        XCTAssertEqual(selection?.summaryLabel(supportsEDR: true), "1920×1080 @ 25 Hz • Rec.709")
+
+        // Match Up To 1080 caps a 4K source to 1080p.
+        let source4K50 = CMIOOutputSourceDescriptor(
+            width: 3840, height: 2160, frameRate: 50.0, bitDepth: 10,
+            colorPrimaries: "bt2020", colorTransfer: "arib-std-b67"
+        )
+        let capped = SecondaryDisplayModeSelector.select(
+            display: tv,
+            source: source4K50,
+            resolutionMode: .matchUpTo1080,
+            frameRateMode: .matchSource
+        )
+        XCTAssertEqual(capped?.mode.pixelWidth, 1920)
+        XCTAssertEqual(capped?.mode.pixelHeight, 1080)
+        XCTAssertEqual(capped?.mode.refreshRate ?? 0, 50.0, accuracy: 0.01)
+    }
+
+    func testSecondaryDisplayCapabilitiesFilterToAdvertisedModes() {
+        // 1080p-only monitor at 50/60 Hz.
+        let hdModes = [
+            SecondaryDisplayMode(
+                ioDisplayModeID: 10, pixelWidth: 1920, pixelHeight: 1080,
+                pointWidth: 1920, pointHeight: 1080, refreshRate: 50.0, isUsableForDesktopGUI: true
+            ),
+            SecondaryDisplayMode(
+                ioDisplayModeID: 11, pixelWidth: 1920, pixelHeight: 1080,
+                pointWidth: 1920, pointHeight: 1080, refreshRate: 60.0, isUsableForDesktopGUI: true
+            ),
+        ]
+        let hdMonitor = SecondaryDisplayDevice(
+            displayID: 4,
+            uid: "display:046D-1080-00000001",
+            name: "HD Reference Monitor",
+            isMainDisplay: false,
+            isBuiltIn: false,
+            supportsEDR: false,
+            currentMode: hdModes[1],
+            modes: hdModes,
+            linkedCoreAudioDeviceUID: nil
+        )
+
+        let caps = SecondaryDisplayCapabilities.evaluate(
+            display: hdMonitor,
+            preferredResolution: .uhd2160,
+            preferredFrameRate: .fps23_98,
+            preferredColor: .auto
+        )
+        XCTAssertTrue(caps.resolutionModes.contains(.keepCurrent))
+        XCTAssertTrue(caps.resolutionModes.contains(.hd1080))
+        XCTAssertFalse(caps.resolutionModes.contains(.uhd2160))
+        XCTAssertFalse(caps.resolutionModes.contains(.matchUpTo2160))
+        XCTAssertEqual(caps.effectiveResolutionMode, .keepCurrent)
+
+        XCTAssertEqual(caps.frameRateModes, [.matchSource, .keepCurrent, .fps50, .fps60])
+        XCTAssertEqual(caps.effectiveFrameRateMode, .matchSource)
+    }
+
+    func testSecondaryDisplayKeepCurrentAvoidsModeSwitchOnZeroHzPanel() {
+        let vrrMode = SecondaryDisplayMode(
+            ioDisplayModeID: 1, pixelWidth: 3024, pixelHeight: 1964,
+            pointWidth: 1512, pointHeight: 982, refreshRate: 0, isUsableForDesktopGUI: true
+        )
+        let panel = SecondaryDisplayDevice(
+            displayID: 5,
+            uid: "display:0610-A050-00000000",
+            name: "Variable Rate Panel",
+            isMainDisplay: false,
+            isBuiltIn: false,
+            supportsEDR: true,
+            currentMode: vrrMode,
+            modes: [vrrMode],
+            linkedCoreAudioDeviceUID: nil
+        )
+        let source24 = CMIOOutputSourceDescriptor(
+            width: 1920, height: 1080, frameRate: 24.0, bitDepth: 8,
+            colorPrimaries: "bt709", colorTransfer: "bt709"
+        )
+        let selection = SecondaryDisplayModeSelector.select(display: panel, source: source24)
+        XCTAssertEqual(selection?.mode, vrrMode)
+        XCTAssertEqual(selection?.requiresModeSwitch, false)
+        XCTAssertEqual(selection?.summaryLabel(supportsEDR: true), "3024×1964 • EDR")
+    }
 }

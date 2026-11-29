@@ -716,7 +716,7 @@ struct ContentView: View {
                 .playerToolbarFocus()
                 .help(cleanfeed.isStreaming
                       ? "Stop cleanfeed output (\(cleanfeed.statusSummary))"
-                      : "Send cleanfeed to \(cleanfeed.resolvedTargetDevice?.name ?? "external output") (\u{21E7}\u{2318}O)")
+                      : "Send cleanfeed to \(cleanfeed.resolvedTarget?.name ?? "external output") (\u{21E7}\u{2318}O)")
                 .accessibilityLabel(cleanfeed.isStreaming ? "Stop cleanfeed output" : "Start cleanfeed output")
                 .accessibilityValue(cleanfeed.statusSummary)
                 .accessibilityAddTraits(cleanfeed.isStreaming ? .isSelected : [])

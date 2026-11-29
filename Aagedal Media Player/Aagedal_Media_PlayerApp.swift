@@ -191,42 +191,53 @@ struct Aagedal_Media_PlayerApp: App {
                 .disabled(!cleanfeed.hasOutputDevice && !cleanfeed.isEnabled)
 
                 Menu("Cleanfeed Device") {
-                    if cleanfeed.availableDevices.isEmpty {
-                        Text("No CoreMediaIO output device detected")
+                    if !cleanfeed.hasOutputDevice {
+                        Text("No external output device or secondary display detected")
                     } else {
-                        ForEach(cleanfeed.availableDevices) { device in
-                            Button {
-                                cleanfeed.selectedDeviceUID = device.uid
-                            } label: {
-                                if cleanfeed.resolvedTargetDevice?.uid == device.uid {
-                                    Label(device.name, systemImage: "checkmark")
-                                } else {
-                                    Text(device.name)
-                                }
+                        if !cleanfeed.availableDevices.isEmpty {
+                            if !cleanfeed.availableDisplays.isEmpty {
+                                Text("Hardware Output (CoreMediaIO)")
                             }
-                        }
-                        let caps = cleanfeed.capabilities
-                        Divider()
-                        Menu("Resolution") {
-                            ForEach(caps.resolutionModes) { mode in
+                            ForEach(cleanfeed.availableDevices) { device in
                                 Button {
-                                    cleanfeed.resolutionMode = mode
+                                    cleanfeed.selectedDeviceUID = device.uid
                                 } label: {
-                                    if caps.effectiveResolutionMode == mode {
-                                        Label(mode.label, systemImage: "checkmark")
+                                    if cleanfeed.resolvedTarget?.uid == device.uid {
+                                        Label(device.name, systemImage: "checkmark")
                                     } else {
-                                        Text(mode.label)
+                                        Text(device.name)
                                     }
                                 }
                             }
                         }
-                        if caps.scanModes.count > 1 {
-                            Menu("Scan Mode") {
-                                ForEach(caps.scanModes) { mode in
+
+                        if !cleanfeed.availableDisplays.isEmpty {
+                            if !cleanfeed.availableDevices.isEmpty {
+                                Divider()
+                                Text("Secondary Displays")
+                            }
+                            ForEach(cleanfeed.availableDisplays) { display in
+                                Button {
+                                    cleanfeed.selectedDeviceUID = display.uid
+                                } label: {
+                                    if cleanfeed.resolvedTarget?.uid == display.uid {
+                                        Label(display.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(display.name)
+                                    }
+                                }
+                            }
+                        }
+
+                        if cleanfeed.resolvedTarget?.isDisplay == true {
+                            let caps = cleanfeed.displayCapabilities
+                            Divider()
+                            Menu("Resolution") {
+                                ForEach(caps.resolutionModes) { mode in
                                     Button {
-                                        cleanfeed.scanMode = mode
+                                        cleanfeed.displayResolutionMode = mode
                                     } label: {
-                                        if caps.effectiveScanMode == mode {
+                                        if caps.effectiveResolutionMode == mode {
                                             Label(mode.label, systemImage: "checkmark")
                                         } else {
                                             Text(mode.label)
@@ -234,25 +245,23 @@ struct Aagedal_Media_PlayerApp: App {
                                     }
                                 }
                             }
-                        }
-                        Menu("Frame Rate") {
-                            ForEach(caps.frameRateModes) { mode in
-                                Button {
-                                    cleanfeed.frameRateMode = mode
-                                } label: {
-                                    if caps.effectiveFrameRateMode == mode {
-                                        Label(mode.label, systemImage: "checkmark")
-                                    } else {
-                                        Text(mode.label)
+                            Menu("Frame Rate") {
+                                ForEach(caps.frameRateModes) { mode in
+                                    Button {
+                                        cleanfeed.displayFrameRateMode = mode
+                                    } label: {
+                                        if caps.effectiveFrameRateMode == mode {
+                                            Label(mode.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(mode.label)
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if caps.colorModes.count > 1 {
                             Menu("Color Space") {
                                 ForEach(caps.colorModes) { mode in
                                     Button {
-                                        cleanfeed.colorMode = mode
+                                        cleanfeed.displayColorMode = mode
                                     } label: {
                                         if caps.effectiveColorMode == mode {
                                             Label(mode.label, systemImage: "checkmark")
@@ -262,16 +271,83 @@ struct Aagedal_Media_PlayerApp: App {
                                     }
                                 }
                             }
+                            if cleanfeed.resolvedTarget?.linkedCoreAudioDeviceUID != nil {
+                                Divider()
+                                Toggle("Route Audio to Output Device", isOn: Binding(
+                                    get: { cleanfeed.routeAudioToDevice },
+                                    set: { cleanfeed.routeAudioToDevice = $0 }
+                                ))
+                            }
+                        } else {
+                            let caps = cleanfeed.capabilities
+                            Divider()
+                            Menu("Resolution") {
+                                ForEach(caps.resolutionModes) { mode in
+                                    Button {
+                                        cleanfeed.resolutionMode = mode
+                                    } label: {
+                                        if caps.effectiveResolutionMode == mode {
+                                            Label(mode.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(mode.label)
+                                        }
+                                    }
+                                }
+                            }
+                            if caps.scanModes.count > 1 {
+                                Menu("Scan Mode") {
+                                    ForEach(caps.scanModes) { mode in
+                                        Button {
+                                            cleanfeed.scanMode = mode
+                                        } label: {
+                                            if caps.effectiveScanMode == mode {
+                                                Label(mode.label, systemImage: "checkmark")
+                                            } else {
+                                                Text(mode.label)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Menu("Frame Rate") {
+                                ForEach(caps.frameRateModes) { mode in
+                                    Button {
+                                        cleanfeed.frameRateMode = mode
+                                    } label: {
+                                        if caps.effectiveFrameRateMode == mode {
+                                            Label(mode.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(mode.label)
+                                        }
+                                    }
+                                }
+                            }
+                            if caps.colorModes.count > 1 {
+                                Menu("Color Space") {
+                                    ForEach(caps.colorModes) { mode in
+                                        Button {
+                                            cleanfeed.colorMode = mode
+                                        } label: {
+                                            if caps.effectiveColorMode == mode {
+                                                Label(mode.label, systemImage: "checkmark")
+                                            } else {
+                                                Text(mode.label)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Divider()
+                            Toggle("Route Audio to Output Device", isOn: Binding(
+                                get: { cleanfeed.routeAudioToDevice },
+                                set: { cleanfeed.routeAudioToDevice = $0 }
+                            ))
+                            Toggle("Embed SMPTE Timecode", isOn: Binding(
+                                get: { cleanfeed.embedSMPTETimecode },
+                                set: { cleanfeed.embedSMPTETimecode = $0 }
+                            ))
                         }
-                        Divider()
-                        Toggle("Route Audio to Output Device", isOn: Binding(
-                            get: { cleanfeed.routeAudioToDevice },
-                            set: { cleanfeed.routeAudioToDevice = $0 }
-                        ))
-                        Toggle("Embed SMPTE Timecode", isOn: Binding(
-                            get: { cleanfeed.embedSMPTETimecode },
-                            set: { cleanfeed.embedSMPTETimecode = $0 }
-                        ))
+
                         Divider()
                         Button(cleanfeed.isColorBarsActive ? "Stop Color Bars Test" : "Send Color Bars Test") {
                             cleanfeed.toggleColorBarsTest()

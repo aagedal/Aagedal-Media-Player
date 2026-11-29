@@ -2,9 +2,10 @@
 // Copyright © 2026 Truls Aagedal
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// App-wide coordinator for OS-level CoreMediaIO broadcast cleanfeed output
-// (SDI/HDMI via Blackmagic UltraStudio/DeckLink or any other macOS CMIO sink
-// device) paired with linked CoreAudio output routing.
+// App-wide coordinator for external cleanfeed output — supporting both OS-level
+// CoreMediaIO broadcast hardware (SDI/HDMI via Blackmagic UltraStudio/DeckLink
+// or any macOS CMIO sink device) and secondary macOS displays with automatic
+// resolution and refresh-rate matching — paired with linked CoreAudio routing.
 
 import AVFoundation
 import Combine
@@ -15,6 +16,46 @@ import Foundation
 import Metal
 import OSLog
 import SwiftUI
+
+// MARK: - Unified Cleanfeed Output Target
+
+nonisolated enum CleanfeedOutputTarget: Sendable, Equatable, Identifiable {
+    case cmio(CMIOOutputDevice)
+    case display(SecondaryDisplayDevice)
+
+    var id: String { uid }
+
+    var uid: String {
+        switch self {
+        case .cmio(let device): device.uid
+        case .display(let display): display.uid
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .cmio(let device): device.name
+        case .display(let display): display.name
+        }
+    }
+
+    var isCMIO: Bool {
+        if case .cmio = self { return true }
+        return false
+    }
+
+    var isDisplay: Bool {
+        if case .display = self { return true }
+        return false
+    }
+
+    var linkedCoreAudioDeviceUID: String? {
+        switch self {
+        case .cmio(let device): device.linkedCoreAudioDeviceUID
+        case .display(let display): display.linkedCoreAudioDeviceUID
+        }
+    }
+}
 
 // MARK: - SMPTE Timecode Builder
 
@@ -86,12 +127,17 @@ final class CleanfeedSession: ObservableObject {
     // MARK: - Published State
 
     @Published private(set) var availableDevices: [CMIOOutputDevice] = []
+    @Published private(set) var availableDisplays: [SecondaryDisplayDevice] = []
     @Published private(set) var isEnabled = false
     @Published private(set) var isStreaming = false
     @Published private(set) var isColorBarsActive = false
+    @Published private(set) var activeTarget: CleanfeedOutputTarget?
     @Published private(set) var activeDevice: CMIOOutputDevice?
     @Published private(set) var activeSelection: CMIOOutputFormatSelection?
     @Published private(set) var activeNegotiatedFrameRate: Double?
+    @Published private(set) var activeDisplay: SecondaryDisplayDevice?
+    @Published private(set) var activeDisplaySelection: SecondaryDisplayModeSelection?
+    @Published private(set) var activeDisplayMode: SecondaryDisplayMode?
     @Published private(set) var stats = CMIOCleanfeedStats()
     @Published private(set) var errorMessage: String?
 
@@ -103,6 +149,8 @@ final class CleanfeedSession: ObservableObject {
             reapplyOutputConfigurationIfActive()
         }
     }
+
+    // MARK: - CoreMediaIO Signal Preferences
 
     var resolutionMode: CleanfeedResolutionMode {
         get {
@@ -164,6 +212,47 @@ final class CleanfeedSession: ObservableObject {
         }
     }
 
+    // MARK: - Secondary Display Signal Preferences
+
+    var displayResolutionMode: CleanfeedDisplayResolutionMode {
+        get {
+            CleanfeedDisplayResolutionMode(
+                rawValue: UserDefaults.standard.value(for: AppSettings.cleanfeedDisplayResolutionMode)
+            ) ?? .keepCurrent
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, for: AppSettings.cleanfeedDisplayResolutionMode)
+            objectWillChange.send()
+            reapplyOutputConfigurationIfActive()
+        }
+    }
+
+    var displayFrameRateMode: CleanfeedDisplayFrameRateMode {
+        get {
+            CleanfeedDisplayFrameRateMode(
+                rawValue: UserDefaults.standard.value(for: AppSettings.cleanfeedDisplayFrameRateMode)
+            ) ?? .matchSource
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, for: AppSettings.cleanfeedDisplayFrameRateMode)
+            objectWillChange.send()
+            reapplyOutputConfigurationIfActive()
+        }
+    }
+
+    var displayColorMode: CleanfeedDisplayColorMode {
+        get {
+            CleanfeedDisplayColorMode(
+                rawValue: UserDefaults.standard.value(for: AppSettings.cleanfeedDisplayColorMode)
+            ) ?? .auto
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, for: AppSettings.cleanfeedDisplayColorMode)
+            objectWillChange.send()
+            reapplyOutputConfigurationIfActive()
+        }
+    }
+
     private func reapplyOutputConfigurationIfActive() {
         if isColorBarsActive {
             startColorBarsTest()
@@ -189,12 +278,39 @@ final class CleanfeedSession: ObservableObject {
         }
     }
 
-    var resolvedTargetDevice: CMIOOutputDevice? {
-        if !selectedDeviceUID.isEmpty,
-           let exact = availableDevices.first(where: { $0.uid == selectedDeviceUID }) {
-            return exact
+    // MARK: - Target Resolution & Capabilities
+
+    var availableTargets: [CleanfeedOutputTarget] {
+        availableDevices.map(CleanfeedOutputTarget.cmio)
+            + availableDisplays.map(CleanfeedOutputTarget.display)
+    }
+
+    var resolvedTarget: CleanfeedOutputTarget? {
+        if !selectedDeviceUID.isEmpty {
+            if let cmio = availableDevices.first(where: { $0.uid == selectedDeviceUID }) {
+                return .cmio(cmio)
+            }
+            if let display = availableDisplays.first(where: { $0.uid == selectedDeviceUID }) {
+                return .display(display)
+            }
         }
-        return availableDevices.first
+        if let firstCMIO = availableDevices.first {
+            return .cmio(firstCMIO)
+        }
+        if let firstDisplay = availableDisplays.first {
+            return .display(firstDisplay)
+        }
+        return nil
+    }
+
+    var resolvedTargetDevice: CMIOOutputDevice? {
+        if case .cmio(let device) = resolvedTarget { return device }
+        return nil
+    }
+
+    var resolvedTargetDisplay: SecondaryDisplayDevice? {
+        if case .display(let display) = resolvedTarget { return display }
+        return nil
     }
 
     /// Dynamically filtered output options supported by the currently selected
@@ -207,6 +323,17 @@ final class CleanfeedSession: ObservableObject {
             preferredFrameRate: frameRateMode,
             preferredColor: colorMode,
             preferredPixelFormat: pixelFormatMode
+        )
+    }
+
+    /// Dynamically filtered resolution, refresh rate, and color options
+    /// supported by the currently selected secondary macOS display.
+    var displayCapabilities: SecondaryDisplayCapabilities {
+        SecondaryDisplayCapabilities.evaluate(
+            display: resolvedTargetDisplay,
+            preferredResolution: displayResolutionMode,
+            preferredFrameRate: displayFrameRateMode,
+            preferredColor: displayColorMode
         )
     }
 
@@ -231,41 +358,58 @@ final class CleanfeedSession: ObservableObject {
     }
 
     var hasOutputDevice: Bool {
-        !availableDevices.isEmpty
+        !availableTargets.isEmpty
     }
 
     var statusSummary: String {
         if let errorMessage {
             return errorMessage
         }
-        if isColorBarsActive, let device = activeDevice, let selection = activeSelection {
-            return "Color Bars → \(device.name) (\(selection.summaryLabel(actualFrameRate: activeNegotiatedFrameRate)))"
+        if isColorBarsActive {
+            if let device = activeDevice, let selection = activeSelection {
+                return "Color Bars → \(device.name) (\(selection.summaryLabel(actualFrameRate: activeNegotiatedFrameRate)))"
+            }
+            if let display = activeDisplay, let selection = activeDisplaySelection {
+                return "Color Bars → \(display.name) (\(selection.summaryLabel(actualMode: activeDisplayMode, supportsEDR: display.supportsEDR)))"
+            }
         }
-        if isStreaming, let device = activeDevice, let selection = activeSelection {
-            return "\(device.name) • \(selection.summaryLabel(actualFrameRate: activeNegotiatedFrameRate))"
+        if isStreaming {
+            if let device = activeDevice, let selection = activeSelection {
+                return "\(device.name) • \(selection.summaryLabel(actualFrameRate: activeNegotiatedFrameRate))"
+            }
+            if let display = activeDisplay, let selection = activeDisplaySelection {
+                return "\(display.name) • \(selection.summaryLabel(actualMode: activeDisplayMode, supportsEDR: display.supportsEDR))"
+            }
         }
         if isEnabled {
-            if availableDevices.isEmpty {
+            if !hasOutputDevice {
                 return "Waiting for output device"
             }
             return "Ready (no media loaded)"
         }
-        return availableDevices.isEmpty ? "No CoreMediaIO output device detected" : "Off"
+        return !hasOutputDevice ? "No external output device or secondary display detected" : "Off"
     }
 
     // MARK: - Internal State
 
     private let deviceMonitor = CMIOOutputDeviceMonitor()
+    private let displayMonitor = SecondaryDisplayMonitor()
     private var monitorCancellable: AnyCancellable?
+    private var displayMonitorCancellable: AnyCancellable?
     private weak var attachedController: PlayerController?
     private weak var audioRoutedController: PlayerController?
     private var controllerCancellable: AnyCancellable?
 
+    // CoreMediaIO sink path
     private let sink = CMIOCleanfeedSink()
     private var activeSinkGeneration: UInt64 = 0
     private var converter: CMIOFrameConverter?
 
-    // Option A MPV follower
+    // Secondary display path
+    private let displayOutput = SecondaryDisplayOutputController()
+    private var activeDisplayColorMode: CleanfeedDisplayColorMode?
+
+    // Option A MPV follower (shared across CMIO and secondary displays)
     private var followerPlayer: MPVPlayer?
     private var cleanfeedLayer: CleanfeedMetalLayer?
     private var syncTimer: Timer?
@@ -283,13 +427,13 @@ final class CleanfeedSession: ObservableObject {
     private var lastPausedSeekTarget: TimeInterval?
     private var needsAlignment = true
 
-    // AVPlayer (ProRes RAW) video output capture
+    // AVPlayer (ProRes RAW) video output capture (CMIO path)
     private var avVideoOutput: AVPlayerItemVideoOutput?
     private weak var avOutputItem: AVPlayerItem?
     private var avCaptureTimer: Timer?
     private var lastAVCapturedTime: CMTime = .invalid
 
-    // Color bars generator
+    // Color bars generator (CMIO path)
     private var colorBarsTimer: Timer?
     private var colorBarsFrameIndex = 0
 
@@ -315,13 +459,20 @@ final class CleanfeedSession: ObservableObject {
 
     private init() {
         availableDevices = deviceMonitor.devices
+        availableDisplays = displayMonitor.displays
         monitorCancellable = deviceMonitor.$devices.sink { [weak self] devices in
             self?.handleDevicesChanged(devices)
+        }
+        displayMonitorCancellable = displayMonitor.$displays.sink { [weak self] displays in
+            self?.handleDisplaysChanged(displays)
         }
         sink.onStatsUpdated = { [weak self] updatedStats in
             Task { @MainActor [weak self] in
                 self?.stats = updatedStats
             }
+        }
+        displayOutput.onDrawableSizeChanged = { [weak self] size in
+            self?.followerPlayer?.updateSurfaceSize(size)
         }
     }
 
@@ -329,6 +480,7 @@ final class CleanfeedSession: ObservableObject {
 
     func refreshDevices() {
         deviceMonitor.refresh()
+        displayMonitor.refresh()
     }
 
     func toggleEnabled(for controller: PlayerController? = nil) {
@@ -365,10 +517,20 @@ final class CleanfeedSession: ObservableObject {
         isEnabled = false
         errorMessage = nil
 
-        guard let device = resolvedTargetDevice else {
-            errorMessage = "No CoreMediaIO output device is connected."
+        guard let target = resolvedTarget else {
+            errorMessage = "No external output device or secondary display is connected."
             return
         }
+
+        switch target {
+        case .cmio(let device):
+            startCMIOColorBarsTest(device: device)
+        case .display(let display):
+            startDisplayColorBarsTest(display: display)
+        }
+    }
+
+    private func startCMIOColorBarsTest(device: CMIOOutputDevice) {
         let testSource = CMIOOutputSourceDescriptor(
             width: 1920,
             height: 1080,
@@ -417,6 +579,7 @@ final class CleanfeedSession: ObservableObject {
         }
 
         converter = conv
+        activeTarget = .cmio(device)
         activeDevice = device
         activeSelection = selection
         activeNegotiatedFrameRate = startResult.negotiatedFrameRate
@@ -433,6 +596,51 @@ final class CleanfeedSession: ObservableObject {
         }
         colorBarsTimer = timer
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func startDisplayColorBarsTest(display: SecondaryDisplayDevice) {
+        let caps = SecondaryDisplayCapabilities.evaluate(
+            display: display,
+            preferredResolution: displayResolutionMode,
+            preferredFrameRate: displayFrameRateMode,
+            preferredColor: displayColorMode
+        )
+        let testSource = CMIOOutputSourceDescriptor(
+            width: 1920,
+            height: 1080,
+            frameRate: 25.0,
+            bitDepth: 8,
+            colorPrimaries: "bt709",
+            colorTransfer: "bt709"
+        )
+        guard let selection = SecondaryDisplayModeSelector.select(
+            display: display,
+            source: testSource,
+            resolutionMode: caps.effectiveResolutionMode,
+            frameRateMode: caps.effectiveFrameRateMode,
+            colorMode: caps.effectiveColorMode,
+            baselineMode: displayOutput.baselineMode(for: display.displayID)
+        ) else {
+            errorMessage = "No supported display mode found on \(display.name)."
+            return
+        }
+
+        let actualMode: SecondaryDisplayMode
+        do {
+            actualMode = try displayOutput.start(display: display, selection: selection)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        displayOutput.showColorBars(width: actualMode.pixelWidth, height: actualMode.pixelHeight)
+        activeTarget = .display(display)
+        activeDisplay = display
+        activeDisplaySelection = selection
+        activeDisplayMode = actualMode
+        activeDisplayColorMode = selection.colorMode
+        isColorBarsActive = true
+        isStreaming = true
     }
 
     func stopColorBarsTest() {
@@ -482,7 +690,7 @@ final class CleanfeedSession: ObservableObject {
         attachedController = nil
     }
 
-    // MARK: - Device Hot-Plug
+    // MARK: - Device & Display Hot-Plug
 
     private func handleDevicesChanged(_ devices: [CMIOOutputDevice]) {
         availableDevices = devices
@@ -496,7 +704,32 @@ final class CleanfeedSession: ObservableObject {
                     errorMessage = "\(active.name) was disconnected."
                 }
             }
-        } else if isEnabled, !isStreaming, !devices.isEmpty {
+        } else if isEnabled, !isStreaming, hasOutputDevice {
+            errorMessage = nil
+            reconfigurePipeline()
+        }
+    }
+
+    private func handleDisplaysChanged(_ displays: [SecondaryDisplayDevice]) {
+        availableDisplays = displays
+        if let active = activeDisplay {
+            if let refreshed = displays.first(where: { $0.displayID == active.displayID }) {
+                // Keep live display metadata (e.g. EDR status / modes) fresh after
+                // our own display mode switches without tearing down playback.
+                activeDisplay = refreshed
+                activeTarget = .display(refreshed)
+            } else {
+                logger.warning("Active cleanfeed secondary display disconnected: \(active.name)")
+                if isColorBarsActive {
+                    stopColorBarsTest()
+                } else {
+                    teardownPipeline()
+                    if isEnabled {
+                        errorMessage = "\(active.name) was disconnected."
+                    }
+                }
+            }
+        } else if isEnabled, !isStreaming, hasOutputDevice {
             errorMessage = nil
             reconfigurePipeline()
         }
@@ -508,9 +741,9 @@ final class CleanfeedSession: ObservableObject {
         guard isEnabled else { return }
         stopColorBarsTest()
 
-        guard let device = resolvedTargetDevice else {
+        guard let target = resolvedTarget else {
             teardownPipeline()
-            errorMessage = "No CoreMediaIO output device is connected."
+            errorMessage = "No external output device or secondary display is connected."
             return
         }
 
@@ -526,6 +759,19 @@ final class CleanfeedSession: ObservableObject {
             metadata: mediaItem.metadata,
             fallbackSize: controller.videoSourceSize
         )
+
+        switch target {
+        case .cmio(let device):
+            reconfigureCMIOPipeline(device: device, sourceDescriptor: sourceDescriptor)
+        case .display(let display):
+            reconfigureDisplayPipeline(display: display, sourceDescriptor: sourceDescriptor)
+        }
+    }
+
+    private func reconfigureCMIOPipeline(
+        device: CMIOOutputDevice,
+        sourceDescriptor: CMIOOutputSourceDescriptor
+    ) {
         let caps = CMIOOutputCapabilities.evaluate(
             device: device,
             preferredResolution: resolutionMode,
@@ -550,6 +796,7 @@ final class CleanfeedSession: ObservableObject {
 
         let needsSinkRestart = activeDevice?.uid != device.uid
             || activeSelection != selection
+            || activeDisplay != nil
             || !isStreaming
 
         if needsSinkRestart {
@@ -574,10 +821,75 @@ final class CleanfeedSession: ObservableObject {
             }
 
             converter = conv
+            activeTarget = .cmio(device)
             activeDevice = device
             activeSelection = selection
             activeNegotiatedFrameRate = startResult.negotiatedFrameRate
             activeSinkGeneration = startResult.generation
+            isStreaming = true
+            errorMessage = nil
+        }
+
+        applyAudioRouting()
+        startSyncTimer()
+        synchronize()
+    }
+
+    private func reconfigureDisplayPipeline(
+        display: SecondaryDisplayDevice,
+        sourceDescriptor: CMIOOutputSourceDescriptor
+    ) {
+        let caps = SecondaryDisplayCapabilities.evaluate(
+            display: display,
+            preferredResolution: displayResolutionMode,
+            preferredFrameRate: displayFrameRateMode,
+            preferredColor: displayColorMode
+        )
+        guard let selection = SecondaryDisplayModeSelector.select(
+            display: display,
+            source: sourceDescriptor,
+            resolutionMode: caps.effectiveResolutionMode,
+            frameRateMode: caps.effectiveFrameRateMode,
+            colorMode: caps.effectiveColorMode,
+            baselineMode: displayOutput.baselineMode(for: display.displayID)
+        ) else {
+            teardownPipeline()
+            errorMessage = "No supported display mode found on \(display.name)."
+            return
+        }
+
+        let switchingFromDifferentTarget = activeDevice != nil
+            || (activeDisplay != nil && activeDisplay?.displayID != display.displayID)
+        if switchingFromDifferentTarget {
+            teardownPipeline()
+        }
+
+        let needsDisplayConfigure = !isStreaming
+            || activeDisplay?.displayID != display.displayID
+            || activeDisplaySelection.map({ !$0.isEquivalentOutput(to: selection) }) ?? true
+
+        if needsDisplayConfigure {
+            let colorChanged = activeDisplayColorMode != nil && activeDisplayColorMode != selection.colorMode
+            if colorChanged {
+                // Color mode changes mpv's target-prim/target-trc/target-colorspace-hint
+                // options, which are fixed at mpv initialization.
+                destroyMPVFollower()
+            }
+
+            let actualMode: SecondaryDisplayMode
+            do {
+                actualMode = try displayOutput.start(display: display, selection: selection)
+            } catch {
+                teardownPipeline()
+                errorMessage = error.localizedDescription
+                return
+            }
+
+            activeTarget = .display(display)
+            activeDisplay = display
+            activeDisplaySelection = selection
+            activeDisplayMode = actualMode
+            activeDisplayColorMode = selection.colorMode
             isStreaming = true
             errorMessage = nil
         }
@@ -599,13 +911,19 @@ final class CleanfeedSession: ObservableObject {
         destroyMPVFollower()
         detachAVVideoOutput()
         sink.stop()
+        displayOutput.stop()
         restoreAudioRouting()
 
         converter = nil
+        activeTarget = nil
         activeDevice = nil
         activeSelection = nil
         activeNegotiatedFrameRate = nil
         activeSinkGeneration = 0
+        activeDisplay = nil
+        activeDisplaySelection = nil
+        activeDisplayMode = nil
+        activeDisplayColorMode = nil
         activeSource = nil
         activeEdition = nil
         isStreaming = false
@@ -640,25 +958,28 @@ final class CleanfeedSession: ObservableObject {
                 detachAVVideoOutput()
                 activeSource = nil
                 activeEdition = nil
-                if let black = converter?.makeBlackPixelBuffer() {
+                if activeDevice != nil, let black = converter?.makeBlackPixelBuffer() {
                     sink.submitFrame(black, smpteTime: nil, generation: activeSinkGeneration)
+                } else if activeDisplay != nil {
+                    displayOutput.showBlack()
                 }
             }
             return
         }
 
-        // If device/format wasn't started yet (e.g. file just finished preparing), start now.
+        // If output wasn't started yet (e.g. file just finished preparing), start now.
         if !isStreaming {
             reconfigurePipeline()
             return
         }
 
-        // Check if file format requires renegotiating the output resolution/rate/HDR mode.
+        // Check if file format requires renegotiating the output resolution/rate/color mode.
+        let sourceDescriptor = CMIOOutputSourceDescriptor.from(
+            metadata: mediaItem.metadata,
+            fallbackSize: controller.videoSourceSize
+        )
+
         if let device = activeDevice {
-            let sourceDescriptor = CMIOOutputSourceDescriptor.from(
-                metadata: mediaItem.metadata,
-                fallbackSize: controller.videoSourceSize
-            )
             let caps = CMIOOutputCapabilities.evaluate(
                 device: device,
                 preferredResolution: resolutionMode,
@@ -679,20 +1000,45 @@ final class CleanfeedSession: ObservableObject {
                 reconfigurePipeline()
                 return
             }
-        }
 
-        // Update timecode snapshot for incoming frames.
-        let outputFPS = activeNegotiatedFrameRate ?? activeSelection?.frameRate ?? 25.0
-        let playbackTime = controller.currentPlaybackTime
-        let sourceTC = mediaItem.metadata?.timecode
-        let sourceFPS = mediaItem.metadata?.primaryVideoStream?.frameRate?.value
-        let shouldEmbedTC = embedSMPTETimecode
-        timecodeContextLock.withLock {
-            $0.playbackSeconds = playbackTime
-            $0.sourceStartTimecode = sourceTC
-            $0.sourceFrameRate = sourceFPS
-            $0.outputFrameRate = outputFPS
-            $0.embedTimecode = shouldEmbedTC
+            // Update timecode snapshot for incoming CMIO frames.
+            let outputFPS = activeNegotiatedFrameRate ?? activeSelection?.frameRate ?? 25.0
+            let playbackTime = controller.currentPlaybackTime
+            let sourceTC = mediaItem.metadata?.timecode
+            let sourceFPS = mediaItem.metadata?.primaryVideoStream?.frameRate?.value
+            let shouldEmbedTC = embedSMPTETimecode
+            timecodeContextLock.withLock {
+                $0.playbackSeconds = playbackTime
+                $0.sourceStartTimecode = sourceTC
+                $0.sourceFrameRate = sourceFPS
+                $0.outputFrameRate = outputFPS
+                $0.embedTimecode = shouldEmbedTC
+            }
+        } else if let display = activeDisplay {
+            let caps = SecondaryDisplayCapabilities.evaluate(
+                display: display,
+                preferredResolution: displayResolutionMode,
+                preferredFrameRate: displayFrameRateMode,
+                preferredColor: displayColorMode
+            )
+            if let desiredSelection = SecondaryDisplayModeSelector.select(
+                display: display,
+                source: sourceDescriptor,
+                resolutionMode: caps.effectiveResolutionMode,
+                frameRateMode: caps.effectiveFrameRateMode,
+                colorMode: caps.effectiveColorMode,
+                baselineMode: displayOutput.baselineMode(for: display.displayID)
+            ) {
+                if activeDisplaySelection.map({ !$0.isEquivalentOutput(to: desiredSelection) }) ?? true {
+                    reconfigurePipeline()
+                    return
+                } else if activeDisplaySelection != desiredSelection {
+                    // Same physical mode and color space, e.g. switching between
+                    // 24 fps and 30 fps on a 120 Hz display: keep status label fresh
+                    // without triggering a mode switch.
+                    activeDisplaySelection = desiredSelection
+                }
+            }
         }
 
         let backendID: ObjectIdentifier? = controller.useMPV
@@ -720,12 +1066,19 @@ final class CleanfeedSession: ObservableObject {
         }
     }
 
-    // MARK: - Option A: Dedicated MPV Broadcast Follower
+    // MARK: - Option A: Dedicated MPV Cleanfeed Follower
 
     private func synchronizeMPVFollower(controller: PlayerController, url: URL) {
-        guard let primary = controller.mpvPlayer,
-              let selection = activeSelection,
-              let converter else { return }
+        guard let primary = controller.mpvPlayer else { return }
+
+        let outputProgressive: Bool
+        if let selection = activeSelection {
+            outputProgressive = selection.format.isProgressive
+        } else if activeDisplaySelection != nil {
+            outputProgressive = true
+        } else {
+            return
+        }
 
         if let currentEdition = controller.currentEditionID, currentEdition != activeEdition {
             activeEdition = currentEdition
@@ -735,37 +1088,51 @@ final class CleanfeedSession: ObservableObject {
         }
 
         if followerPlayer == nil {
-            let layer = CleanfeedMetalLayer()
-            let outputSize = CGSize(width: selection.format.width, height: selection.format.height)
-            layer.frame = CGRect(origin: .zero, size: outputSize)
-            layer.drawableSize = outputSize
+            let targetLayer: MPVMetalLayer
+            let followerColorSpace: CleanfeedColorSpace?
 
-            let sinkRef = sink
-            let sinkGen = activeSinkGeneration
-            let tcLock = timecodeContextLock
-            layer.onDrawablePresented = { drawable, isLinearEDR in
-                let tc = tcLock.withLock { ctx -> SMPTETime? in
-                    guard ctx.embedTimecode else { return nil }
-                    return CleanfeedSMPTETime.make(
-                        playbackSeconds: ctx.playbackSeconds,
-                        sourceStartTimecode: ctx.sourceStartTimecode,
-                        sourceFrameRate: ctx.sourceFrameRate,
-                        outputFrameRate: ctx.outputFrameRate
-                    )
+            if let selection = activeSelection, let converter {
+                let layer = CleanfeedMetalLayer()
+                let outputSize = CGSize(width: selection.format.width, height: selection.format.height)
+                layer.frame = CGRect(origin: .zero, size: outputSize)
+                layer.drawableSize = outputSize
+
+                let sinkRef = sink
+                let sinkGen = activeSinkGeneration
+                let tcLock = timecodeContextLock
+                layer.onDrawablePresented = { drawable, isLinearEDR in
+                    let tc = tcLock.withLock { ctx -> SMPTETime? in
+                        guard ctx.embedTimecode else { return nil }
+                        return CleanfeedSMPTETime.make(
+                            playbackSeconds: ctx.playbackSeconds,
+                            sourceStartTimecode: ctx.sourceStartTimecode,
+                            sourceFrameRate: ctx.sourceFrameRate,
+                            outputFrameRate: ctx.outputFrameRate
+                        )
+                    }
+                    converter.convertTexture(
+                        drawable.texture,
+                        sourceIsLinearEDR: isLinearEDR,
+                        retainedToken: drawable
+                    ) { pixelBuffer in
+                        guard let pixelBuffer else { return }
+                        sinkRef.submitFrame(pixelBuffer, smpteTime: tc, generation: sinkGen)
+                    }
                 }
-                converter.convertTexture(
-                    drawable.texture,
-                    sourceIsLinearEDR: isLinearEDR,
-                    retainedToken: drawable
-                ) { pixelBuffer in
-                    guard let pixelBuffer else { return }
-                    sinkRef.submitFrame(pixelBuffer, smpteTime: tc, generation: sinkGen)
-                }
+                cleanfeedLayer = layer
+                targetLayer = layer
+                followerColorSpace = selection.colorSpace
+            } else if let display = activeDisplay, let displaySelection = activeDisplaySelection {
+                let allowsEDR = displaySelection.colorMode == .auto && display.supportsEDR
+                guard let layer = displayOutput.prepareMPVLayer(allowsEDR: allowsEDR) else { return }
+                targetLayer = layer
+                followerColorSpace = displaySelection.colorMode == .sdr709 ? .rec709 : nil
+            } else {
+                return
             }
-            cleanfeedLayer = layer
 
-            let effectiveDeinterlace = cleanfeedDeinterlaceMode(for: controller, outputProgressive: selection.format.isProgressive)
-            let child = primary.makeCleanfeedPlayer(colorSpace: selection.colorSpace)
+            let effectiveDeinterlace = cleanfeedDeinterlaceMode(for: controller, outputProgressive: outputProgressive)
+            let child = primary.makeCleanfeedPlayer(colorSpace: followerColorSpace)
             child.setLooping(controller.mediaItem?.loopPlayback ?? false)
             child.setDeinterlace(effectiveDeinterlace)
             child.setPictureAdjustments(controller.pictureAdjustments)
@@ -773,7 +1140,7 @@ final class CleanfeedSession: ObservableObject {
             mirroredPictureAdjustments = controller.pictureAdjustments
 
             followerPlayer = child
-            child.attachDrawable(layer)
+            child.attachDrawable(targetLayer)
             child.load(
                 url: url,
                 startTime: max(0, controller.currentPlaybackTime),
@@ -793,7 +1160,7 @@ final class CleanfeedSession: ObservableObject {
         guard child.isFileLoaded else { return }
 
         // Mirror live presentation settings (deinterlace & picture adjustments).
-        let desiredDeinterlace = cleanfeedDeinterlaceMode(for: controller, outputProgressive: selection.format.isProgressive)
+        let desiredDeinterlace = cleanfeedDeinterlaceMode(for: controller, outputProgressive: outputProgressive)
         if mirroredDeinterlace != desiredDeinterlace {
             child.setDeinterlace(desiredDeinterlace)
             mirroredDeinterlace = desiredDeinterlace
@@ -936,6 +1303,9 @@ final class CleanfeedSession: ObservableObject {
         followerPlayer?.destroy()
         followerPlayer = nil
         cleanfeedLayer = nil
+        if activeDisplay != nil {
+            displayOutput.clearMPVLayer()
+        }
         wasPlaying = nil
         nominalRate = nil
         baseRate = nil
@@ -950,8 +1320,21 @@ final class CleanfeedSession: ObservableObject {
     // MARK: - AVPlayer (ProRes RAW) Path
 
     private func synchronizeAVPlayer(controller: PlayerController) {
-        guard let avPlayer = controller.player,
-              let item = avPlayer.currentItem,
+        guard let avPlayer = controller.player else {
+            detachAVVideoOutput()
+            if activeDisplay != nil {
+                displayOutput.showBlack()
+            }
+            return
+        }
+
+        // Secondary display path: present directly via AVPlayerLayer (zero copy).
+        if activeDisplay != nil {
+            displayOutput.showAVPlayer(avPlayer)
+            return
+        }
+
+        guard let item = avPlayer.currentItem,
               let selection = activeSelection else {
             detachAVVideoOutput()
             return
@@ -1044,7 +1427,7 @@ final class CleanfeedSession: ObservableObject {
         if isEnabled,
            isStreaming,
            routeAudioToDevice,
-           let audioUID = activeDevice?.linkedCoreAudioDeviceUID {
+           let audioUID = activeTarget?.linkedCoreAudioDeviceUID {
             controller.setAudioOutputDevice(coreAudioUID: audioUID)
             audioRoutedController = controller
         } else {

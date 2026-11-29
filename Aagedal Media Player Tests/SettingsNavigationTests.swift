@@ -26,6 +26,8 @@ final class SettingsNavigationTests: XCTestCase {
         XCTAssertTrue(SettingsSearchIndex.search("1080i").contains { $0.id == "cleanfeed.scanmode" })
         XCTAssertTrue(SettingsSearchIndex.search("interlaced").contains { $0.id == "cleanfeed.scanmode" })
         XCTAssertTrue(SettingsSearchIndex.search("SMPTE").contains { $0.id == "cleanfeed.timecode" })
+        XCTAssertTrue(SettingsSearchIndex.search("secondary display").contains { $0.category == .cleanfeed })
+        XCTAssertTrue(SettingsSearchIndex.search("refresh rate").contains { $0.id == "cleanfeed.framerate" })
     }
 
     func testSearchMatchesAcrossOtherCategoriesAndHandlesEmptyOrMissing() {

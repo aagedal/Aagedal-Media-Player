@@ -425,12 +425,12 @@ struct SettingsView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Color.accentColor.opacity(0.12), in: Capsule())
-            } else if selectedCategory == .cleanfeed, let device = cleanfeed.resolvedTargetDevice {
+            } else if selectedCategory == .cleanfeed, let target = cleanfeed.resolvedTarget {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(cleanfeed.isStreaming ? Color.green : Color.secondary.opacity(0.5))
                         .frame(width: 7, height: 7)
-                    Text(device.name)
+                    Text(target.name)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1078,23 +1078,34 @@ private struct CleanfeedSettingsView: View {
 
     var body: some View {
         Form {
-            Section("External Video Output (CoreMediaIO)") {
-                if cleanfeed.availableDevices.isEmpty {
+            Section("External Video Output") {
+                if !cleanfeed.hasOutputDevice {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("No CoreMediaIO output device detected.")
+                        Text("No external output device or secondary display detected.")
                             .foregroundStyle(.secondary)
-                        Text("Connect an SDI/HDMI device such as a Blackmagic UltraStudio and ensure its macOS Driver Extension and Camera Extension are enabled in System Settings \u{2192} General \u{2192} Login Items & Extensions.")
+                        Text("Connect a secondary monitor/TV, or connect an SDI/HDMI device such as a Blackmagic UltraStudio (with its macOS Driver Extension and Camera Extension enabled in System Settings \u{2192} General \u{2192} Login Items & Extensions).")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 } else {
                     LabeledContent("Output Device") {
                         Picker("", selection: Binding(
-                            get: { cleanfeed.resolvedTargetDevice?.uid ?? "" },
+                            get: { cleanfeed.resolvedTarget?.uid ?? "" },
                             set: { cleanfeed.selectedDeviceUID = $0 }
                         )) {
-                            ForEach(cleanfeed.availableDevices) { device in
-                                Text(device.name).tag(device.uid)
+                            if !cleanfeed.availableDevices.isEmpty {
+                                Section("CoreMediaIO Hardware") {
+                                    ForEach(cleanfeed.availableDevices) { device in
+                                        Text(device.name).tag(device.uid)
+                                    }
+                                }
+                            }
+                            if !cleanfeed.availableDisplays.isEmpty {
+                                Section("Secondary Displays") {
+                                    ForEach(cleanfeed.availableDisplays) { display in
+                                        Text(display.name).tag(display.uid)
+                                    }
+                                }
                             }
                         }
                         .labelsHidden()
@@ -1107,7 +1118,7 @@ private struct CleanfeedSettingsView: View {
                         .multilineTextAlignment(.trailing)
                 }
 
-                if cleanfeed.isStreaming {
+                if cleanfeed.isStreaming, cleanfeed.activeDevice != nil {
                     LabeledContent("Telemetry") {
                         Text("\(cleanfeed.stats.framesScheduled) scheduled \u{2022} \(cleanfeed.stats.droppedFrames) dropped \u{2022} \(cleanfeed.stats.underrunCount) underruns")
                             .font(.caption.monospacedDigit())
@@ -1129,104 +1140,171 @@ private struct CleanfeedSettingsView: View {
                 }
             }
 
-            Section("Signal Format") {
-                let caps = cleanfeed.capabilities
+            if cleanfeed.resolvedTarget?.isDisplay == true {
+                Section("Signal Format") {
+                    let caps = cleanfeed.displayCapabilities
 
-                LabeledContent("Resolution") {
-                    Picker("", selection: Binding(
-                        get: { caps.effectiveResolutionMode },
-                        set: { cleanfeed.resolutionMode = $0 }
-                    )) {
-                        ForEach(caps.resolutionModes) { mode in
-                            Text(mode.label).tag(mode)
+                    LabeledContent("Resolution") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectiveResolutionMode },
+                            set: { cleanfeed.displayResolutionMode = $0 }
+                        )) {
+                            ForEach(caps.resolutionModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
                         }
+                        .labelsHidden()
                     }
-                    .labelsHidden()
-                }
-                Text("Filtered to resolutions advertised by the selected device. Defaults to 1080p HD so HD displays don\u{2019}t lose signal on 4K files.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text("Keeps the display\u{2019}s current resolution by default so macOS windows stay put and playback scales cleanly. Original display settings are automatically restored when cleanfeed stops.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                LabeledContent("Scan Mode") {
-                    Picker("", selection: Binding(
-                        get: { caps.effectiveScanMode },
-                        set: { cleanfeed.scanMode = $0 }
-                    )) {
-                        ForEach(caps.scanModes) { mode in
-                            Text(mode.label).tag(mode)
+                    LabeledContent("Frame Rate") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectiveFrameRateMode },
+                            set: { cleanfeed.displayFrameRateMode = $0 }
+                        )) {
+                            ForEach(caps.frameRateModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
                         }
+                        .labelsHidden()
                     }
-                    .labelsHidden()
-                    .disabled(caps.scanModes.count <= 1)
-                }
-                Text("Interlaced options (such as 1080i50 / 1080i59.94) appear only when supported at the chosen resolution.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text("Filtered to refresh rates advertised by the selected display. Matching prefers the exact source rate or a clean integer multiple (e.g. 24 fps \u{2192} 48 / 120 Hz, 25 fps \u{2192} 50 Hz).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                LabeledContent("Frame Rate") {
-                    Picker("", selection: Binding(
-                        get: { caps.effectiveFrameRateMode },
-                        set: { cleanfeed.frameRateMode = $0 }
-                    )) {
-                        ForEach(caps.frameRateModes) { mode in
-                            Text(mode.label).tag(mode)
+                    LabeledContent("Color Space") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectiveColorMode },
+                            set: { cleanfeed.displayColorMode = $0 }
+                        )) {
+                            ForEach(caps.colorModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
                         }
+                        .labelsHidden()
                     }
-                    .labelsHidden()
+                    Text("Auto passes HDR through macOS EDR when High Dynamic Range is enabled for this display in System Settings. Choose SDR (Rec.709) to force SDR tone-mapping.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text("Filtered to frame rates supported at the chosen resolution. Use a fixed rate to prevent monitor re-sync between clips, or cap automatic matching.")
+
+                Section("Audio") {
+                    Toggle("Route Audio to Output Device", isOn: Binding(
+                        get: { cleanfeed.routeAudioToDevice },
+                        set: { cleanfeed.routeAudioToDevice = $0 }
+                    ))
+                    .disabled(cleanfeed.resolvedTarget?.linkedCoreAudioDeviceUID == nil)
+
+                    Text(
+                        cleanfeed.resolvedTarget?.linkedCoreAudioDeviceUID != nil
+                            ? "Routes playback audio to the display\u{2019}s linked HDMI/DisplayPort CoreAudio output while cleanfeed is active."
+                            : "No linked HDMI/DisplayPort audio output was detected for this display."
+                    )
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
+            } else {
+                Section("Signal Format") {
+                    let caps = cleanfeed.capabilities
 
-                LabeledContent("Color Space") {
-                    Picker("", selection: Binding(
-                        get: { caps.effectiveColorMode },
-                        set: { cleanfeed.colorMode = $0 }
-                    )) {
-                        ForEach(caps.colorModes) { mode in
-                            Text(mode.label).tag(mode)
+                    LabeledContent("Resolution") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectiveResolutionMode },
+                            set: { cleanfeed.resolutionMode = $0 }
+                        )) {
+                            ForEach(caps.resolutionModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
                         }
+                        .labelsHidden()
                     }
-                    .labelsHidden()
-                    .disabled(caps.colorModes.count <= 1)
-                }
-                Text("SDR (Rec.709) safely tone-maps HDR clips for standard monitors. HDR options appear only when supported by the connected device.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text("Filtered to resolutions advertised by the selected device. Defaults to 1080p HD so HD displays don\u{2019}t lose signal on 4K files.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                LabeledContent("Pixel Format") {
-                    Picker("", selection: Binding(
-                        get: { caps.effectivePixelFormatMode },
-                        set: { cleanfeed.pixelFormatMode = $0 }
-                    )) {
-                        ForEach(caps.pixelFormatModes) { mode in
-                            Text(mode.label).tag(mode)
+                    LabeledContent("Scan Mode") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectiveScanMode },
+                            set: { cleanfeed.scanMode = $0 }
+                        )) {
+                            ForEach(caps.scanModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
                         }
+                        .labelsHidden()
+                        .disabled(caps.scanModes.count <= 1)
                     }
-                    .labelsHidden()
-                    .disabled(caps.pixelFormatModes.count <= 1)
+                    Text("Interlaced options (such as 1080i50 / 1080i59.94) appear only when supported at the chosen resolution.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    LabeledContent("Frame Rate") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectiveFrameRateMode },
+                            set: { cleanfeed.frameRateMode = $0 }
+                        )) {
+                            ForEach(caps.frameRateModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                    Text("Filtered to frame rates supported at the chosen resolution. Use a fixed rate to prevent monitor re-sync between clips, or cap automatic matching.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    LabeledContent("Color Space") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectiveColorMode },
+                            set: { cleanfeed.colorMode = $0 }
+                        )) {
+                            ForEach(caps.colorModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .disabled(caps.colorModes.count <= 1)
+                    }
+                    Text("SDR (Rec.709) safely tone-maps HDR clips for standard monitors. HDR options appear only when supported by the connected device.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    LabeledContent("Pixel Format") {
+                        Picker("", selection: Binding(
+                            get: { caps.effectivePixelFormatMode },
+                            set: { cleanfeed.pixelFormatMode = $0 }
+                        )) {
+                            ForEach(caps.pixelFormatModes) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .disabled(caps.pixelFormatModes.count <= 1)
+                    }
+                    Text("Filtered to pixel formats supported at the chosen resolution and frame rate (e.g. 4K 50/60p requires 10-bit 4:2:2 v210).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text("Filtered to pixel formats supported at the chosen resolution and frame rate (e.g. 4K 50/60p requires 10-bit 4:2:2 v210).")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
 
-            Section("Audio & Timecode") {
-                Toggle("Route Audio to Output Device", isOn: Binding(
-                    get: { cleanfeed.routeAudioToDevice },
-                    set: { cleanfeed.routeAudioToDevice = $0 }
-                ))
-                Text("Routes playback audio to the output device\u{2019}s linked CoreAudio driver (SDI/HDMI embedded audio) while cleanfeed is active.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Section("Audio & Timecode") {
+                    Toggle("Route Audio to Output Device", isOn: Binding(
+                        get: { cleanfeed.routeAudioToDevice },
+                        set: { cleanfeed.routeAudioToDevice = $0 }
+                    ))
+                    Text("Routes playback audio to the output device\u{2019}s linked CoreAudio driver (SDI/HDMI embedded audio) while cleanfeed is active.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                Toggle("Embed SMPTE Timecode", isOn: Binding(
-                    get: { cleanfeed.embedSMPTETimecode },
-                    set: { cleanfeed.embedSMPTETimecode = $0 }
-                ))
-                Text("Attaches source or relative SMPTE timecode to each CoreMediaIO output frame.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Toggle("Embed SMPTE Timecode", isOn: Binding(
+                        get: { cleanfeed.embedSMPTETimecode },
+                        set: { cleanfeed.embedSMPTETimecode = $0 }
+                    ))
+                    Text("Attaches source or relative SMPTE timecode to each CoreMediaIO output frame.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
